@@ -1,0 +1,186 @@
+{
+  "name": "Shift Mileage Logger",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "af326fb2-fe14-49c9-a655-72a76b20c374",
+      "name": "Run Manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "0bed6056-6fa9-49ac-8541-c919784ad515",
+              "name": "shiftDate",
+              "type": "string",
+              "value": "={{ $now.setZone('America/Chicago').minus({ days: 1 }).toFormat('yyyy-MM-dd') }}"
+            },
+            {
+              "id": "214f8b18-7743-46db-b002-4901d59097ba",
+              "name": "storeLat",
+              "type": "number",
+              "value": 0
+            },
+            {
+              "id": "bf788002-fdbc-4fe0-9ac4-93a1cc154250",
+              "name": "storeLon",
+              "type": "number",
+              "value": 0
+            },
+            {
+              "id": "383daba8-5ec6-49b5-955a-8f9983ebbe46",
+              "name": "storeRadiusMeters",
+              "type": "number",
+              "value": 150
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "aebf9b7e-7dca-4519-bedd-98ab5a98cd6f",
+      "name": "Shift Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.bouncie.dev/v1/vehicles",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "options": {}
+      },
+      "id": "c67fa991-4b8f-4c37-929f-082733d24a5e",
+      "name": "Get Vehicle",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "oAuth2Api": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL",
+          "name": "Bouncie OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://api.bouncie.dev/v1/trips",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "imei",
+              "value": "={{ $json.imei }}"
+            },
+            {
+              "name": "gps-format",
+              "value": "geojson"
+            },
+            {
+              "name": "starts-after",
+              "value": "={{ DateTime.fromISO($('Shift Settings').first().json.shiftDate, { zone: 'America/Chicago' }).set({ hour: 5 }).toISO() }}"
+            },
+            {
+              "name": "ends-before",
+              "value": "={{ DateTime.fromISO($('Shift Settings').first().json.shiftDate, { zone: 'America/Chicago' }).plus({ days: 1 }).set({ hour: 4 }).toISO() }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "8cfa4587-f7fa-4fae-95cd-294c66afe1a0",
+      "name": "Get Day's Trips",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "oAuth2Api": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL",
+          "name": "Bouncie OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shift Mileage Logger V1: keep only the work trips for one shift.\n// Rule: work starts with the first trip that LEAVES the store and ends with\n// the last trip that RETURNS to the store. The drive in, the drive home and\n// any personal trips outside that span are ignored automatically.\nconst s = $('Shift Settings').first().json;\nconst R = 6371000; // earth radius, meters\nconst rad = d => d * Math.PI / 180;\nfunction meters(a, b) {\n  const dLat = rad(b.lat - a.lat), dLon = rad(b.lon - a.lon);\n  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2;\n  return 2 * R * Math.asin(Math.sqrt(h));\n}\nconst store = { lat: Number(s.storeLat), lon: Number(s.storeLon) };\nconst radius = Number(s.storeRadiusMeters);\n\nfunction ends(trip) {\n  const c = trip.gps && trip.gps.coordinates; // GeoJSON points are [lon, lat]\n  if (!Array.isArray(c) || c.length === 0) return null;\n  const first = c[0], last = c[c.length - 1];\n  return { start: { lon: first[0], lat: first[1] }, end: { lon: last[0], lat: last[1] } };\n}\n\nconst trips = $input.all()\n  .map(i => i.json)\n  .filter(t => t && t.startTime)\n  .sort((a, b) => new Date(a.startTime) - new Date(b.startTime))\n  .map(t => {\n    const e = ends(t);\n    return {\n      ...t,\n      _fromStore: e ? meters(e.start, store) <= radius : false,\n      _toStore: e ? meters(e.end, store) <= radius : false,\n      _noGps: !e,\n    };\n  });\n\nconst firstIdx = trips.findIndex(t => t._fromStore);\nlet lastIdx = -1;\ntrips.forEach((t, i) => { if (t._toStore) lastIdx = i; });\n\nif (trips.length === 0) {\n  return [{ json: { shiftDate: s.shiftDate, status: 'No trips found for this day.' } }];\n}\nif (firstIdx === -1 || lastIdx === -1 || lastIdx < firstIdx) {\n  return [{ json: {\n    shiftDate: s.shiftDate,\n    status: 'Found trips, but none that leave and return to the store. Check storeLat/storeLon/storeRadiusMeters.',\n    tripsFound: trips.length,\n  } }];\n}\n\nconst work = trips.slice(firstIdx, lastIdx + 1);\nconst totalMiles = work.reduce((sum, t) => sum + (Number(t.distance) || 0), 0);\nconst fmt = iso => DateTime.fromISO(iso).setZone('America/Chicago').toFormat('h:mm a');\n\nreturn [{ json: {\n  shiftDate: s.shiftDate,\n  status: 'OK',\n  workTrips: work.length,\n  totalMiles: Math.round(totalMiles * 10) / 10,\n  startingMileage: work[0].startOdometer != null ? Math.round(work[0].startOdometer * 10) / 10 : null,\n  endingMileage: work[work.length - 1].endOdometer != null ? Math.round(work[work.length - 1].endOdometer * 10) / 10 : null,\n  firstDeparture: fmt(work[0].startTime),\n  lastReturn: fmt(work[work.length - 1].endTime),\n  ignoredTrips: trips.length - work.length,\n  tripsWithoutGps: work.filter(t => t._noGps).length,\n  trips: work.map(t => ({\n    start: fmt(t.startTime),\n    end: fmt(t.endTime),\n    miles: Math.round((Number(t.distance) || 0) * 10) / 10,\n    fromStore: t._fromStore,\n    toStore: t._toStore,\n  })),\n} }];"
+      },
+      "id": "299e3d98-6d34-48c4-8f4b-ede96b6c2931",
+      "name": "Keep Work Trips & Total Miles",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Run Manually": {
+      "main": [
+        [
+          {
+            "node": "Shift Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shift Settings": {
+      "main": [
+        [
+          {
+            "node": "Get Vehicle",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Vehicle": {
+      "main": [
+        [
+          {
+            "node": "Get Day's Trips",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Day's Trips": {
+      "main": [
+        [
+          {
+            "node": "Keep Work Trips & Total Miles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Chicago"
+  },
+  "pinData": {}
+}

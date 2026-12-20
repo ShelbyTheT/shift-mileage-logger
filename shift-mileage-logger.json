@@ -20,7 +20,7 @@
               "id": "0bed6056-6fa9-49ac-8541-c919784ad515",
               "name": "shiftDate",
               "type": "string",
-              "value": "={{ $now.setZone('America/Chicago').minus({ days: 1 }).toFormat('yyyy-MM-dd') }}"
+              "value": "={{ $json.day }}"
             },
             {
               "id": "214f8b18-7743-46db-b002-4901d59097ba",
@@ -49,7 +49,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        220,
+        1120,
         0
       ]
     },
@@ -65,7 +65,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        440,
+        1344,
         0
       ],
       "credentials": {
@@ -108,9 +108,10 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        660,
+        1568,
         0
       ],
+      "alwaysOutputData": true,
       "credentials": {
         "oAuth2Api": {
           "id": "REPLACE_WITH_YOUR_CREDENTIAL",
@@ -127,23 +128,263 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        880,
+        1792,
         0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 9
+            }
+          ]
+        },
+        "misfirePolicy": "coalesce"
+      },
+      "id": "0a588eaa-1452-41a6-8cce-e820962d0be2",
+      "name": "Every Morning 9 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        -224
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "td-1",
+              "name": "testDate",
+              "type": "string",
+              "value": ""
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "aa2d77a3-8a34-4f7f-9ca2-18dabb6df4f7",
+      "name": "Test Date (optional)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        0
+      ],
+      "notesInFlow": true,
+      "notes": "For manual test runs only. Type a date like 2026-12-17 to log just that day. Leave it blank to do the normal catch-up (days since the last saved day, through yesterday)."
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "Shift Mileage Log"
+        },
+        "limit": 1,
+        "orderBy": true,
+        "orderByColumn": "date"
+      },
+      "id": "9aa4f9e8-6c39-4a7d-ab8d-da0a1b3c254d",
+      "name": "Get Last Saved Day",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        448,
+        -112
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Decide which days to log this run.\n// Test run with a Test Date: just that day.\n// Otherwise: every day after the last saved day, through yesterday.\n// Never more than 7 days back (Bouncie limit). Empty log: yesterday only.\nconst tz = 'America/Chicago';\nconst yesterday = DateTime.now().setZone(tz).minus({ days: 1 }).startOf('day');\n\nlet testDate = '';\ntry {\n  if ($('Test Date (optional)').isExecuted) {\n    testDate = String($('Test Date (optional)').first().json.testDate || '').trim();\n  }\n} catch (e) { testDate = ''; }\n\nif (testDate) {\n  const d = DateTime.fromISO(testDate, { zone: tz });\n  if (!d.isValid) throw new Error('Test Date must look like 2026-12-17');\n  return [{ json: { day: d.toFormat('yyyy-MM-dd'), why: 'test date' } }];\n}\n\nconst lastSaved = $input.first() && $input.first().json.date;\nlet start = lastSaved\n  ? DateTime.fromISO(lastSaved, { zone: tz }).plus({ days: 1 }).startOf('day')\n  : yesterday;\nconst earliest = yesterday.minus({ days: 6 });\nif (start < earliest) start = earliest;\n\nconst days = [];\nfor (let d = start; d <= yesterday; d = d.plus({ days: 1 })) {\n  days.push({ json: { day: d.toFormat('yyyy-MM-dd'), why: 'catch-up' } });\n}\nreturn days; // empty list = nothing new to do\n"
+      },
+      "id": "2273f5e5-e31b-4579-b608-842989ef3b49",
+      "name": "Build Day List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "fd04918d-dc85-407a-9ed1-77b683240594",
+      "name": "Loop Over Days",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        896,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "OK",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "c2",
+              "leftValue": "={{ $json.workTrips }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b0a27a6b-6d5d-48f2-b0e6-0fd46f8c001b",
+      "name": "Worked This Day?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2016,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "Shift Mileage Log"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "date",
+              "keyValue": "={{ $json.shiftDate }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "date": "={{ $json.shiftDate }}",
+            "miles": "={{ $json.totalMiles }}",
+            "start_odometer": "={{ $json.startingMileage }}",
+            "end_odometer": "={{ $json.endingMileage }}",
+            "runs": "={{ $json.workTrips }}",
+            "first_out": "={{ $json.firstDeparture }}",
+            "last_back": "={{ $json.lastReturn }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "date",
+              "displayName": "date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "miles",
+              "displayName": "miles",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "start_odometer",
+              "displayName": "start_odometer",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "end_odometer",
+              "displayName": "end_odometer",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "runs",
+              "displayName": "runs",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "first_out",
+              "displayName": "first_out",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "last_back",
+              "displayName": "last_back",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "c1d2077a-9227-48a3-bba1-6b564163c590",
+      "name": "Save Day to Log",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2240,
+        -112
       ]
     }
   ],
+  "pinData": {},
   "connections": {
-    "Run Manually": {
-      "main": [
-        [
-          {
-            "node": "Shift Settings",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "Shift Settings": {
       "main": [
         [
@@ -176,11 +417,119 @@
           }
         ]
       ]
+    },
+    "Run Manually": {
+      "main": [
+        [
+          {
+            "node": "Test Date (optional)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Test Date (optional)": {
+      "main": [
+        [
+          {
+            "node": "Get Last Saved Day",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every Morning 9 AM": {
+      "main": [
+        [
+          {
+            "node": "Get Last Saved Day",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Last Saved Day": {
+      "main": [
+        [
+          {
+            "node": "Build Day List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Day List": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Days",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Days": {
+      "main": [
+        null,
+        [
+          {
+            "node": "Shift Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep Work Trips & Total Miles": {
+      "main": [
+        [
+          {
+            "node": "Worked This Day?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Worked This Day?": {
+      "main": [
+        [
+          {
+            "node": "Save Day to Log",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Days",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Day to Log": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Days",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "settings": {
     "executionOrder": "v1",
-    "timezone": "America/Chicago"
-  },
-  "pinData": {}
+    "binaryMode": "separate",
+    "timezone": "America/Chicago",
+    "availableInMCP": true
+  }
 }
